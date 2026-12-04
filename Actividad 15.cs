@@ -1,4 +1,5 @@
 ﻿/*
+ * 
  SELECT t.transaction_id,a.account_number,t.tx_timestamp,t.amount,
        ROUND(AVG(t.amount) OVER (PARTITION BY t.account_id),2) AS account_average,
        SUM(t.amount) OVER (
