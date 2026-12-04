@@ -1,41 +1,19 @@
 ﻿/*
- SELECT
-    e.event_id,
-    e.account_id,
-    a.currency,
-    e.amount,
-    AVG(e.amount) OVER (
-        PARTITION BY e.account_id
-    ) AS promedio_por_cuenta,
-    AVG(e.amount) OVER (
-        PARTITION BY a.currency
-    ) AS promedio_por_moneda,
-    SUM(e.amount) OVER (
-        PARTITION BY e.account_id
-        ORDER BY e.event_id
-        ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-    ) AS acumulado_por_cuenta
-FROM events AS e
-INNER JOIN accounts AS a
-    ON a.account_id = e.account_id
-ORDER BY
-    e.account_id,
-    e.event_id;
+ En esta actividad aprendí que un movimiento no se entiende igual si lo veo solo que si lo comparo con lo que normalmente pasa en su cuenta. También vi que no es lo mismo compararlo con su propia cuenta que con todas las cuentas que usan la misma moneda, porque cada comparación cuenta una historia distinta. Y me quedó claro que llevar la cuenta de cuánto se va juntando, paso a paso, ayuda a ver cómo va creciendo el total sin perder de vista ningún movimiento.
 
--- Control 1: promedio de ACCT-1001
--- Resultado esperado: 100
-SELECT
-    AVG(amount) AS promedio_acct_1001
-FROM events
-WHERE account_id = 'ACCT-1001';
 
--- Control 2: promedio de los cuatro eventos USD
--- Resultado esperado: 4 eventos y promedio 200
-SELECT
-    COUNT(*) AS total_eventos_usd,
-    AVG(e.amount) AS promedio_usd
-FROM events AS e
-INNER JOIN accounts AS a
-    ON a.account_id = e.account_id
-WHERE a.currency = 'USD';
+SELECT t.transaction_id, a.account_number, a.currency, t.amount,
+       ROUND(AVG(t.amount) OVER (PARTITION BY t.account_id),2) AS account_average,
+       ROUND(AVG(t.amount) OVER (PARTITION BY a.currency),2) AS currency_average,
+       SUM(t.amount) OVER (PARTITION BY t.account_id ORDER BY t.tx_timestamp,t.transaction_id
+         ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cumulative_gross_volume,
+       ROUND(t.amount - AVG(t.amount) OVER (PARTITION BY t.account_id),2) AS account_gap
+FROM core.transactions t JOIN core.accounts a USING (account_id)
+ORDER BY a.account_number, t.tx_timestamp, t.transaction_id;
+SELECT account_id,ROUND(AVG(amount),2) AS account_average
+FROM core.transactions WHERE account_id='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+GROUP BY account_id;
+SELECT a.currency,ROUND(AVG(t.amount),2) AS currency_average
+FROM core.transactions t JOIN core.accounts a USING (account_id)
+WHERE a.currency='USD' GROUP BY a.currency;
  * 
