@@ -1,63 +1,37 @@
-﻿SELECT
-    customer_id,
-    loan_amount,
-    RANK() OVER (
-        PARTITION BY customer_id
-        ORDER BY loan_amount DESC
-    ) AS ranking_rank,
-    DENSE_RANK() OVER (
-        PARTITION BY customer_id
-        ORDER BY loan_amount DESC
-    ) AS ranking_dense_rank,
-    ROW_NUMBER() OVER (
-        PARTITION BY customer_id
-        ORDER BY loan_amount DESC
-    ) AS numero_fila
-FROM core.loans
-ORDER BY customer_id, loan_amount DESC;
+﻿//Aprendí que ordenar no siempre significa lo mismo: a veces importa el
+//lugar que ocupa cada cosa y qué pasa cuando hay empates. También vi que se
+//puede mirar hacia atrás, al paso anterior, para entender cómo venía una cuenta antes
+//de su último movimiento, y que el primer paso simplemente no tiene nada antes con qué compararlo.
 
---Cuartiles de los préstamos de cada cliente.
--- NTILE(4) reparte las filas en 4 grupos lo más parejos posible
--- y marca cada préstamo con el grupo 1, 2, 3 o 4 en el que quedó.
--- En la muestra hay solo 3 préstamos de John (8000, 6000 y 4000),
--- así que no se llenan los 4 grupos: quedan en los cuartiles
--- 1, 2 y 3, en ese orden, y el cuartil 4 queda sin préstamos.
-SELECT
-    customer_id,
-    loan_amount,
-    NTILE(4) OVER (
-        PARTITION BY customer_id
-        ORDER BY loan_amount DESC
-    ) AS cuartil
-FROM core.loans
-ORDER BY customer_id, loan_amount DESC;
+INSERT INTO core.transactions(transaction_id, account_id, tx_type, amount, tx_timestamp, description)
+VALUES
+ ('10000000-0000-0000-0000-000000000005',
+  'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa','WITHDRAWAL',75,
+  '2026-10-01 10:00+00','Retiro histórico de octubre'),
+ ('10000000-0000-0000-0000-000000000006',
+  'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'DEPOSIT', 125,
+  '2026-10-02 10:00+00', 'Depósito histórico de octubre')
+ON CONFLICT (transaction_id) DO NOTHING;
 
---Saldo anterior de cada movimiento de la cuenta ACCT-1001 (John).
--- Primero se calcula el acumulado y después LAG toma el acumulado
--- de la fila anterior. El primer movimiento no tiene anterior,
--- por eso su saldo anterior queda vacío (NULL), no en cero.
--- Control: movimientos 1000 y -500. El saldo anterior del segundo
--- movimiento es 1000.
-WITH movimientos AS (
-    SELECT
-        account_id,
-        tx_timestamp,
-        amount,
-        SUM(amount) OVER (
-            PARTITION BY account_id
-            ORDER BY tx_timestamp
-            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-        ) AS saldo_acumulado
-    FROM core.transactions
-    WHERE account_id = 'ACCT-1001'
+--Una fila por cuenta activa, incluso si no tiene eventos.
+WITH account_volume AS (
+ SELECT a.account_id, a.account_number, a.currency,
+        COALESCE(SUM(t.amount), 0) AS gross_volume
+ FROM core.accounts a
+ LEFT JOIN core.transactions t ON t.account_id=a.account_id
+ WHERE a.is_active
+ GROUP BY a.account_id, a.account_number, a.currency
 )
-SELECT
-    account_id,
-    tx_timestamp,
-    amount,
-    LAG(saldo_acumulado) OVER (
-        PARTITION BY account_id
-        ORDER BY tx_timestamp
-    ) AS saldo_anterior
-FROM movimientos
-ORDER BY tx_timestamp;
+SELECT account_number, currency, gross_volume,
+       DENSE_RANK() OVER (PARTITION BY currency ORDER BY gross_volume DESC) AS volume_rank,
+       NTILE(4) OVER (PARTITION BY currency ORDER BY gross_volume DESC, account_id) AS volume_quartile
+FROM account_volume
+ORDER BY currency, volume_rank, account_number;
+
+SELECT account_id, transaction_id, amount,
+       LAG(amount) OVER (PARTITION BY account_id ORDER BY tx_timestamp, transaction_id) AS previous_amount,
+       LEAD(amount) OVER (PARTITION BY account_id ORDER BY tx_timestamp, transaction_id) AS next_amount
+FROM core.transactions
+ORDER BY account_id, tx_timestamp, transaction_id;
+
+SELECT COUNT(*) AS events_after_load FROM core.transactions;
