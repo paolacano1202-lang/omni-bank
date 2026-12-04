@@ -1,36 +1,20 @@
-﻿using System.Collections.Generic;
+﻿//Aprendí que no todas las personas necesitan ver todo. Dar a cada quien acceso solo a lo suyo protege la información sin impedir que cada uno haga su trabajo. Es como entregar la llave de una sola oficina y no la de todo el edificio.
 
-CREATE ROLE analista NOLOGIN;
-CREATE ROLE auditor NOLOGIN;
+using System.Collections.Generic;
 
---Permiso de lectura sobre la tabla de cuentas.
-GRANT SELECT ON core.accounts TO analista;
-GRANT SELECT ON core.accounts TO auditor;
-
---Seguridad por fila activada en cuentas.
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='omnibank_app') THEN
+   CREATE ROLE omnibank_app NOLOGIN NOBYPASSRLS;
+END IF;
+END $$;
+GRANT USAGE ON SCHEMA core TO omnibank_app;
+GRANT SELECT ON core.accounts TO omnibank_app;
 ALTER TABLE core.accounts ENABLE ROW LEVEL SECURITY;
-
---El auditor puede ver todas las cuentas.
-CREATE POLICY pol_auditor_todo
-    ON core.accounts
-    FOR SELECT
-    TO auditor
-    USING (true);
-
---El analista solo puede ver las cuentas del cliente que se le
--- asigna en su sesión (app.customer_id).
-CREATE POLICY pol_analista_su_cliente
-    ON core.accounts
-    FOR SELECT
-    TO analista
-    USING (customer_id::text = current_setting('app.customer_id', true));
-
---Verificación como analista asignado a un cliente:
-SET ROLE analista;
-SET app.customer_id = '1';
-SELECT account_id, customer_id, balance
-FROM core.accounts
-ORDER BY account_id;
---Solo aparecen las cuentas de ese cliente; las de los demás
--- clientes no se ven, como si no existieran para este rol.
-RESET ROLE;
+CREATE POLICY account_owner_select ON core.accounts FOR SELECT TO omnibank_app
+USING (customer_id=NULLIF(current_setting('omnibank.customer_id',true),'')::uuid);
+BEGIN;
+SET LOCAL ROLE omnibank_app;
+SELECT COUNT(*) AS without_context FROM core.accounts;
+SELECT set_config('omnibank.customer_id','11111111-1111-1111-1111-111111111111',true);
+SELECT account_number, customer_id FROM core.accounts ORDER BY account_number;
+ROLLBACK;
