@@ -1,47 +1,22 @@
-﻿using System.Collections.Generic;
+﻿/*
+Aprendí que se puede tener una forma lista de mirar la información sin tocar los datos originales, como una ventana preparada para consultar siempre lo mismo. Y que a veces conviene guardar ese resumen ya hecho para no calcularlo cada vez, sabiendo que hay que actualizarlo cuando los datos cambien.
 
-CREATE OR REPLACE VIEW v_movimientos_cuentas AS
-SELECT
-    m.id,
-    m.cuenta_id,
-    c.saldo,
-    m.tipo,
-    m.monto,
-    m.fecha
-FROM movimientos AS m
-INNER JOIN cuentas AS c
-    ON c.cuenta_id = m.cuenta_id;
+CREATE SCHEMA IF NOT EXISTS analytics;
+CREATE OR REPLACE VIEW analytics.vw_customer_activity AS
+SELECT a.account_id,a.account_number,c.email,COUNT(t.transaction_id) AS tx_count,
+       COALESCE(SUM(t.amount),0) AS gross_volume
+FROM core.accounts a JOIN core.customers c USING (customer_id)
+LEFT JOIN core.transactions t USING (account_id)
+GROUP BY a.account_id,a.account_number,c.email;
 
-SELECT id, cuenta_id, saldo, tipo, monto, fecha
-FROM v_movimientos_cuentas
-ORDER BY id;
-
---Vista de resumen mensual: un renglón por mes, con el número
--- de eventos y el monto total del mes.
-CREATE OR REPLACE VIEW v_resumen_mensual AS
-SELECT
-    to_char(fecha, 'YYYY-MM') AS mes,
-    COUNT(*) AS eventos,
-    SUM(monto) AS monto_bruto
-FROM movimientos
-GROUP BY to_char(fecha, 'YYYY-MM');
-
-SELECT mes, eventos, monto_bruto
-FROM v_resumen_mensual
-ORDER BY mes;
---Septiembre 2025: 100 + 200 + 500 = 800.
--- Octubre 2025: 300 - 200 + 100 = 200.
-
--- Tabla materializada con el mismo contenido que la vista.
--- A diferencia de la vista, guarda el resultado ya calculado.
-CREATE MATERIALIZED VIEW mv_resumen_mensual AS
-SELECT
-    to_char(fecha, 'YYYY-MM') AS mes,
-    COUNT(*) AS eventos,
-    SUM(monto) AS monto_bruto
-FROM movimientos
-GROUP BY to_char(fecha, 'YYYY-MM');
-
-SELECT mes, eventos, monto_bruto
-FROM mv_resumen_mensual
-ORDER BY mes;
+CREATE MATERIALIZED VIEW IF NOT EXISTS analytics.mv_monthly_account_volume AS
+SELECT account_id,date_trunc('month',tx_timestamp)::date AS month,
+       COUNT(*) AS tx_count,SUM(amount) AS gross_volume
+FROM core.transactions
+GROUP BY account_id,date_trunc('month',tx_timestamp)::date
+WITH DATA;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_mv_monthly_account_volume
+ON analytics.mv_monthly_account_volume(account_id,month);
+SELECT account_id,month,tx_count,gross_volume
+FROM analytics.mv_monthly_account_volume ORDER BY account_id,month;
+ * 
