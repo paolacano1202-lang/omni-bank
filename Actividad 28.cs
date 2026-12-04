@@ -1,41 +1,52 @@
-﻿CREATE OR REPLACE VIEW v_resumen_cliente AS
-WITH por_cuenta AS (
-    SELECT
-        ac.account_id,
-        ac.customer_id,
-        COUNT(t.transaction_id) AS eventos,
-        COALESCE(SUM(ABS(t.amount)), 0) AS volumen_bruto,
-        COALESCE(SUM(
-            CASE
-                WHEN t.tx_type IN('DEPOSIT', 'DEPOSITO') THEN ABS(t.amount)
-                WHEN t.tx_type IN('WITHDRAWAL', 'RETIRO', 'TRANSFER') THEN - ABS(t.amount)
-                ELSE t.amount
-            END
-        ), 0) AS flujo_neto
-    FROM core.accounts AS ac
-    LEFT JOIN core.transactions AS t
-        ON t.account_id = ac.account_id
-    GROUP BY ac.account_id, ac.customer_id
+﻿//Aprendí que al cerrar un trabajo hay que mirar el conjunto completo sin dejar a nadie fuera, ni siquiera a quien no tuvo movimientos. También que el signo de cada cosa importa mucho: no es lo mismo que algo entre a que salga, y si eso se mezcla, el resultado final cuenta una historia equivocada.
+
+CREATE OR REPLACE VIEW analytics.vw_account_recorded_flow AS
+SELECT t.transaction_id, t.account_id, t.tx_timestamp, t.tx_type, t.amount,
+       core.fn_signed_amount(t.tx_type, t.amount) AS signed_flow,
+       SUM(t.amount) OVER (
+         PARTITION BY t.account_id ORDER BY t.tx_timestamp, t.transaction_id
+         ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+       ) AS cumulative_gross_volume,
+       COUNT(*) OVER (
+         PARTITION BY t.account_id ORDER BY t.tx_timestamp
+         RANGE BETWEEN INTERVAL '72 hours' PRECEDING AND CURRENT ROW
+       ) AS events_72h
+FROM core.transactions t;
+
+SELECT a.account_number, v.transaction_id, v.events_72h
+FROM analytics.vw_account_recorded_flow v
+JOIN core.accounts a USING(account_id)
+WHERE a.account_number='ACCT-1001'
+  AND v.tx_timestamp=TIMESTAMPTZ '2026-09-03 10:00+00';
+
+--Las cuentas distintas se preagregan; DISTINCT no se usa dentro de OVER.
+WITH account_counts AS (
+ SELECT customer_id, COUNT(DISTINCT account_id) AS account_count
+ FROM core.accounts GROUP BY customer_id
+), customer_flow AS (
+ SELECT a.customer_id, COALESCE(SUM(t.amount), 0) AS gross_volume,
+        COALESCE(SUM(core.fn_signed_amount(t.tx_type, t.amount)), 0) AS net_recorded_flow
+ FROM core.accounts a LEFT JOIN core.transactions t USING(account_id)
+ GROUP BY a.customer_id
 )
-SELECT
-    c.customer_id,
-    COUNT(pc.account_id) AS num_cuentas,
-    COALESCE(SUM(pc.eventos), 0) AS eventos,
-    COALESCE(SUM(pc.volumen_bruto), 0) AS volumen_bruto,
-    COALESCE(SUM(pc.flujo_neto), 0) AS flujo_registrado
-FROM core.customers AS c
-LEFT JOIN por_cuenta AS pc
-    ON pc.customer_id = c.customer_id
-GROUP BY c.customer_id;
+SELECT c.email, COALESCE(ac.account_count, 0) AS account_count,
+       COALESCE(cf.gross_volume, 0) AS gross_volume,
+       COALESCE(cf.net_recorded_flow, 0) AS net_recorded_flow
+FROM core.customers c
+LEFT JOIN account_counts ac USING(customer_id)
+LEFT JOIN customer_flow cf USING(customer_id)
+ORDER BY c.email;
 
-SELECT customer_id, num_cuentas, eventos, volumen_bruto, flujo_registrado
-FROM v_resumen_cliente
-ORDER BY customer_id;
---Con LEFT JOIN, el cliente sin cuentas no desaparece del
--- resumen: aparece con cero cuentas y medidas en cero gracias
--- a COALESCE.
-
--- Verificación independiente, directo de las tablas fuente:
-SELECT COUNT(*) AS total_clientes FROM core.customers;
-SELECT COUNT(*) AS total_cuentas FROM core.accounts;
-SELECT COUNT(*) AS total_eventos FROM core.transactions;
+--Duplicados lógicos solo en staging de ejemplo; la fuente está en FROM.
+WITH staging(event_key, delivery_id, received_at) AS (
+ VALUES ('E1',1, TIMESTAMPTZ '2026-09-01 10:00+00'),
+        ('E1', 2, TIMESTAMPTZ '2026-09-01 10:01+00'),
+        ('E2', 3, TIMESTAMPTZ '2026-09-02 10:00+00')
+), ranked AS (
+ SELECT event_key, delivery_id,
+        ROW_NUMBER() OVER (
+          PARTITION BY event_key ORDER BY received_at DESC, delivery_id DESC
+        ) AS rn
+ FROM staging
+)
+SELECT event_key, delivery_id FROM ranked WHERE rn=1 ORDER BY event_key;
