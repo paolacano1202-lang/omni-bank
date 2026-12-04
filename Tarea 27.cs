@@ -1,31 +1,31 @@
-﻿using System.Collections.Generic;
+﻿//Aprendí que una buena regla de acceso se comprueba usándola, no solo escribiéndola. Mirar lo mismo con los ojos de cada rol muestra de inmediato si la regla protege lo que debe proteger o si dejó alguna puerta abierta sin querer.
 
-ALTER TABLE core.accounts ENABLE ROW LEVEL SECURITY;
+GRANT UPDATE(balance, updated_at) ON core.accounts TO omnibank_app;
+CREATE POLICY account_owner_update ON core.accounts FOR UPDATE TO omnibank_app
+USING (customer_id=NULLIF(current_setting('omnibank.customer_id',true),'')::uuid AND is_active)
+WITH CHECK (customer_id=NULLIF(current_setting('omnibank.customer_id',true),'')::uuid AND is_active);
 
-GRANT SELECT ON core.accounts TO analista;
-
---Política modificada: se retira la anterior y se deja una sola
--- regla clara para el rol analista, ver únicamente las cuentas
--- de su cliente asignado.
-DROP POLICY IF EXISTS pol_analista_su_cliente ON core.accounts;
-
-CREATE POLICY pol_analista_solo_su_cliente
-    ON core.accounts
-    FOR SELECT
-    TO analista
-    USING (customer_id::text = current_setting('app.customer_id', true));
-
---Verificación: primero el total sin restricciones y después
--- lo que ve el analista. La diferencia entre ambas consultas es
--- justo el efecto de la política.
-SELECT COUNT(*) AS total_cuentas_sin_restriccion
-FROM core.accounts;
-
-SET ROLE analista;
-SET app.customer_id = '1';
-SELECT account_id, customer_id, balance
-FROM core.accounts
-ORDER BY account_id;
-SELECT COUNT(*) AS cuentas_que_ve_el_analista
-FROM core.accounts;
-RESET ROLE;
+--Prueba aislada del comportamiento esperado.
+BEGIN;
+SET LOCAL ROLE omnibank_app;
+DO $$
+DECLARE n integer;
+BEGIN
+ SELECT COUNT(*) INTO n FROM core.accounts;
+ASSERT n = 0, 'RLS without context';
+PERFORM set_config('omnibank.customer_id','11111111-1111-1111-1111-111111111111',true);
+SELECT COUNT(*) INTO n FROM core.accounts;
+ASSERT n = 2, 'RLS own accounts';
+UPDATE core.accounts SET balance=balance+1 WHERE account_number='ACCT-1001';
+GET DIAGNOSTICS n=ROW_COUNT;
+ASSERT n = 1, 'owner UPDATE';
+UPDATE core.accounts SET balance=balance+1 WHERE account_number='ACCT-2001';
+GET DIAGNOSTICS n=ROW_COUNT;
+ASSERT n = 0, 'foreign UPDATE';
+END $$;
+ROLLBACK;
+SELECT account_number, balance FROM core.accounts WHERE account_number='ACCT-1001';
+BEGIN;
+SET LOCAL ROLE omnibank_app;
+SELECT COUNT(*) AS without_context_again FROM core.accounts;
+ROLLBACK;
