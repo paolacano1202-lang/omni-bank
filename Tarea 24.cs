@@ -1,38 +1,38 @@
-﻿using System.Security.Cryptography;
+﻿//Aprendí que guardar el historial no sirve de mucho si nadie lo contrasta con la realidad. Comparar lo que dice el registro con lo que dice la cuenta es lo que da confianza, y poner una regla que impida anotar algo imposible evita que el error entre desde el principio.
 
-SELECT
-    ac.account_id,
-    ultimo.new_balance AS saldo_segun_ledger,
-    ac.balance AS saldo_en_cuentas,
-    ac.balance - ultimo.new_balance AS diferencia
-FROM core.accounts AS ac
-LEFT JOIN (
-    SELECT DISTINCT ON (account_id)
-        account_id,
-        new_balance
-    FROM ledger_balance_audit
-    ORDER BY account_id, created_at DESC, event_id DESC
-) AS ultimo
-    ON ultimo.account_id = ac.account_id
-ORDER BY ac.account_id;
+CREATE OR REPLACE FUNCTION core.fn_guard_transaction_mutation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+ RAISE EXCEPTION 'transaction history is append only';
+END; $$;
+CREATE TRIGGER trg_guard_transaction_mutation
+BEFORE UPDATE OR DELETE ON core.transactions
+FOR EACH ROW EXECUTE FUNCTION core.fn_guard_transaction_mutation();
 
---Totales por cuenta desde el ledger: movimientos, volumen
--- bruto y flujo neto, para compararlos con el resumen de la
--- actividad.
-SELECT
-    account_id,
-    COUNT(*) AS total_movimientos,
-    SUM(ABS(amount)) AS volumen_bruto,
-    SUM(amount) AS flujo_neto
-FROM ledger_balance_audit
-GROUP BY account_id
-ORDER BY account_id;
+--Prueba aislada del comportamiento esperado.
+DO $$
+BEGIN
+ BEGIN
+  UPDATE core.transactions SET amount=amount+1
+  WHERE transaction_id='10000000-0000-0000-0000-000000000001';
+RAISE EXCEPTION 'UPDATE unexpectedly succeeded';
+EXCEPTION WHEN OTHERS THEN
+  IF SQLERRM <> 'transaction history is append only' THEN RAISE; END IF;
+END;
+BEGIN
+ DELETE FROM core.transactions
+  WHERE transaction_id='10000000-0000-0000-0000-000000000001';
+RAISE EXCEPTION 'DELETE unexpectedly succeeded';
+EXCEPTION WHEN OTHERS THEN
+  IF SQLERRM <> 'transaction history is append only' THEN RAISE; END IF;
+END;
+ASSERT(SELECT amount = 150 FROM core.transactions
 
---Guardia del ledger: ningún registro puede decir que el nuevo
--- balance es distinto de sumar el importe al balance anterior.
--- Un registro imposible, así, la propia base de datos lo rechaza.
-ALTER TABLE ledger_balance_audit
-    DROP CONSTRAINT IF EXISTS chk_ledger_coherente;
-ALTER TABLE ledger_balance_audit
-    ADD CONSTRAINT chk_ledger_coherente
-    CHECK (new_balance = previous_balance + amount);
+        WHERE transaction_id = '10000000-0000-0000-0000-000000000001'), 'history changed';
+END $$;
+SELECT transaction_id, account_id, tx_type, amount
+FROM core.transactions
+WHERE transaction_id='10000000-0000-0000-0000-000000000001';
+SELECT event_id, event_type, recorded_at, payload
+FROM audit.universal_cdc_ledger
+WHERE event_type='BALANCE_UPDATED' ORDER BY event_id;
