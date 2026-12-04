@@ -1,36 +1,19 @@
-﻿CREATE MATERIALIZED VIEW IF NOT EXISTS mv_resumen_cliente AS
-WITH cuentas_por_cliente AS (
-    SELECT customer_id, COUNT(*) AS num_cuentas
-    FROM core.accounts
-    GROUP BY customer_id
-),
-movimientos_por_cliente AS (
-    SELECT
-        ac.customer_id,
-        COUNT(*) AS num_movimientos,
-        SUM(ABS(t.amount)) AS volumen_bruto,
-        SUM(t.amount) AS flujo_neto
-    FROM core.transactions AS t
-    INNER JOIN core.accounts AS ac
-        ON ac.account_id = t.account_id
-    GROUP BY ac.customer_id
-)
-SELECT
-    c.customer_id,
-    COALESCE(cp.num_cuentas, 0) AS num_cuentas,
-    COALESCE(mp.num_movimientos, 0) AS num_movimientos,
-    COALESCE(mp.volumen_bruto, 0) AS volumen_bruto,
-    COALESCE(mp.flujo_neto, 0) AS flujo_neto
-FROM core.customers AS c
-LEFT JOIN cuentas_por_cliente AS cp
-    ON cp.customer_id = c.customer_id
-LEFT JOIN movimientos_por_cliente AS mp
-    ON mp.customer_id = c.customer_id;
+﻿//Aprendí que un resumen guardado es muy práctico porque la respuesta ya está lista, pero tiene un precio: no se actualiza solo. Cuando entran datos nuevos hay que acordarse de refrescarlo, si no, se sigue viendo una foto vieja como si fuera la de hoy.
 
---Tras cargar datos nuevos, el resumen guardado se actualiza:
-REFRESH MATERIALIZED VIEW mv_resumen_cliente;
+using System;
 
---Verificación: el resumen ya refleja los datos nuevos.
-SELECT customer_id, num_cuentas, num_movimientos, volumen_bruto, flujo_neto
-FROM mv_resumen_cliente
-ORDER BY customer_id;
+ANALYZE audit.universal_cdc_ledger;
+ANALYZE core.transactions;
+SELECT event_id, record_id, recorded_at, payload->>'new_balance' AS new_balance
+FROM audit.universal_cdc_ledger
+WHERE event_type='BALANCE_UPDATED' AND payload ? 'new_balance';
+EXPLAIN(ANALYZE, BUFFERS)
+SELECT event_id FROM audit.universal_cdc_ledger WHERE payload ? 'new_balance';
+EXPLAIN(ANALYZE, BUFFERS)
+SELECT transaction_id FROM core.transactions
+WHERE to_tsvector('spanish', coalesce(description, '')) @@ plainto_tsquery('spanish','Abono');
+REFRESH MATERIALIZED VIEW CONCURRENTLY analytics.mv_monthly_account_volume;
+SELECT(SELECT COUNT(*) FROM core.transactions) AS base_count,
+       (SELECT COALESCE(SUM(tx_count), 0) FROM analytics.mv_monthly_account_volume) AS materialized_count,
+       (SELECT COALESCE(SUM(amount), 0) FROM core.transactions) AS base_volume,
+       (SELECT COALESCE(SUM(gross_volume), 0) FROM analytics.mv_monthly_account_volume) AS materialized_volume;
