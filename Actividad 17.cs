@@ -1,53 +1,14 @@
 ﻿/*
- SELECT
-    account_id,
-    tx_timestamp,
-    amount,
-    SUM(amount) OVER (
-        PARTITION BY account_id
-        ORDER BY tx_timestamp, transaction_id
-        ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-    ) AS saldo_acumulado
-FROM core.transactions
-ORDER BY account_id, tx_timestamp, transaction_id;
+*
+Aprendí que se puede ir sumando poco a poco, movimiento a movimiento, y
+también se puede mirar el mismo recorrido dejando fuera el inicio y el final para comparar. 
+Casi todo se parece, y justo en esa comparación se nota qué tanto pesan el primer y el último paso.
 
--- Segunda versión: acumulado sin el primer ni el último registro
--- de cada cuenta. Primero se numeran las filas de cada cuenta y
--- se cuenta cuántas hay; después se acumula solo con las filas
--- del medio.
-WITH numerados AS (
-    SELECT
-        account_id,
-        tx_timestamp,
-        transaction_id,
-        amount,
-        ROW_NUMBER() OVER (
-            PARTITION BY account_id
-            ORDER BY tx_timestamp, transaction_id
-        ) AS posicion,
-        COUNT(*) OVER (
-            PARTITION BY account_id
-        ) AS total_filas
-    FROM core.transactions
-)
-SELECT
-    account_id,
-    tx_timestamp,
-    transaction_id,
-    amount,
-    SUM(amount) OVER (
-        PARTITION BY account_id
-        ORDER BY tx_timestamp, transaction_id
-        ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-    ) AS saldo_acumulado_sin_extremos
-FROM numerados
-WHERE posicion > 1
-  AND posicion < total_filas
-ORDER BY account_id, tx_timestamp, transaction_id;
-
--- Comparación: en las filas del medio, ambos resultados coinciden,
--- porque el acumulado se va formando paso a paso igual. La
--- diferencia está solo en los extremos: la segunda versión no
--- incluye ni el primer ni el último registro de cada cuenta,
--- por eso su recorrido es más corto.
+SELECT account_id, transaction_id, amount,
+       SUM(amount) OVER (PARTITION BY account_id ORDER BY tx_timestamp, transaction_id
+                         ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS last_two_gross,
+       AVG(amount) OVER (PARTITION BY account_id ORDER BY tx_timestamp, transaction_id
+                         ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+                         EXCLUDE CURRENT ROW) AS other_movements_average
+FROM core.transactions ORDER BY account_id, tx_timestamp, transaction_id;
  * 
