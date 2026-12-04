@@ -1,59 +1,26 @@
-﻿using Microsoft.Win32;
-using System.Collections.Concurrent;
+﻿//Aprendí que no basta con saber cuánto hay ahora: también importa poder ver cómo se llegó hasta ahí, paso a paso. Guardar el antes y el después de cada movimiento deja una huella clara, y con esa huella se puede revisar cualquier cuenta y detectar si algo no cuadra.
 
-CREATE TABLE IF NOT EXISTS ledger_balance_audit (
-    event_id integer PRIMARY KEY,
-    account_id text NOT NULL,
-    amount numeric(15,2) NOT NULL,
-    previous_balance numeric(15,2) NOT NULL,
-    new_balance numeric(15,2) NOT NULL,
-    created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CHECK (new_balance = previous_balance + amount)
-);
+using System.Security.Cryptography;
 
---Registro de los movimientos: el balance anterior de cada
--- evento es lo que se había acumulado hasta el evento anterior
--- de la misma cuenta, y el nuevo balance es ese acumulado ya
--- con el importe del evento aplicado.
-INSERT INTO ledger_balance_audit
-    (event_id, account_id, amount, previous_balance, new_balance, created_at)
-SELECT
-    transaction_id,
-    account_id,
-    amount,
-    COALESCE(
-        SUM(amount) OVER(
-            PARTITION BY account_id
-            ORDER BY created_at, transaction_id
-            ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-        ), 0),
-    SUM(amount) OVER (
-        PARTITION BY account_id
-        ORDER BY created_at, transaction_id
-        ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-    ),
-    created_at
-FROM core.transactions
-ON CONFLICT (event_id) DO NOTHING;
-
---Historial reconstruido de una cuenta, en orden de created_at.
-SELECT event_id, account_id, amount, previous_balance, new_balance, created_at
-FROM ledger_balance_audit
-WHERE account_id = 'ACCT-1001'
-ORDER BY created_at, event_id;
-
---Resumen por cliente: número de eventos, volumen bruto (suma
--- de importes sin signo) y flujo registrado (suma con signo).
--- Quien no tiene cuenta ni movimientos no aparece en el resumen.
-SELECT
-    c.customer_id,
-    COUNT(a.event_id) AS eventos,
-    SUM(ABS(a.amount)) AS volumen_bruto,
-    SUM(a.amount) AS flujo_registrado
-FROM ledger_balance_audit AS a
-INNER JOIN core.accounts AS ac
-    ON ac.account_id = a.account_id
-INNER JOIN core.customers AS c
-    ON c.customer_id = ac.customer_id
-GROUP BY c.customer_id
-ORDER BY c.customer_id;
+INSERT INTO audit.universal_cdc_ledger(source_table, event_type, record_id, payload)
+   VALUES('core.accounts','BALANCE_UPDATED', NEW.account_id,
+       jsonb_build_object('old_balance', OLD.balance, 'new_balance', NEW.balance));
+END IF;
+RETURN NEW;
+END; $$;
+CREATE TRIGGER trg_log_account_balance AFTER UPDATE OF balance ON core.accounts
+FOR EACH ROW EXECUTE FUNCTION audit.fn_log_account_balance();
+SELECT a.account_number, a.balance AS before_balance,
+       (SELECT COUNT(*) FROM audit.universal_cdc_ledger l
+        WHERE l.record_id = a.account_id AND l.event_type = 'BALANCE_UPDATED') AS before_events
+FROM core.accounts a WHERE a.account_number='ACCT-3001';
+--Ajuste reproducible que deja un evento para la búsqueda del día 26.
+UPDATE core.accounts SET balance=balance+1, updated_at = CURRENT_TIMESTAMP
+WHERE account_number='ACCT-3001' AND balance=0;
+SELECT event_id, event_type, record_id, payload, recorded_at
+FROM audit.universal_cdc_ledger
+WHERE event_type='BALANCE_UPDATED' ORDER BY event_id;
+--Una asignación sin cambio no debe generar otro evento.
+UPDATE core.accounts SET balance=balance WHERE account_number='ACCT-3001';
+SELECT COUNT(*) AS balance_events_after_noop
+FROM audit.universal_cdc_ledger WHERE event_type='BALANCE_UPDATED';
