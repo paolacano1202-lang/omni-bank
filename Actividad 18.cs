@@ -1,38 +1,17 @@
 ﻿/*
- SELECT
-    currency,
-    account_type,
-    SUM(balance) AS total_balance,
-    GROUPING(currency, account_type) AS marca_agrupacion,
-    CASE GROUPING(currency, account_type)
-        WHEN 0 THEN 'Detalle moneda y tipo'
-        WHEN 1 THEN 'Subtotal por moneda'
-        WHEN 3 THEN 'Total general'
-    END AS nivel
-FROM accounts
-WHERE status = 'ACTIVE'
-GROUP BY ROLLUP (currency, account_type)
-ORDER BY currency, account_type;
+Aprendí que un mismo total se puede mirar por partes y en conjunto a la vez: cuánto hay por moneda, cuánto por tipo de cuenta y cuánto en total, sin tener que hacer una cuenta por separado para cada pregunta. También aprendí a no confundir un subtotal con el total aunque los números se parezcan, porque cada uno habla de un grupo distinto.
 
--- Variante 2: GROUPING SETS
--- Pide de forma explícita solo los grupos que se quieren:
--- detalle (currency, account_type), subtotal (currency) y total ().
-SELECT
-    currency,
-    account_type,
-    SUM(balance) AS total_balance,
-    GROUPING(currency, account_type) AS marca_agrupacion,
-    CASE GROUPING(currency, account_type)
-        WHEN 0 THEN 'Detalle moneda y tipo'
-        WHEN 1 THEN 'Subtotal por moneda'
-        WHEN 3 THEN 'Total general'
-    END AS nivel
-FROM accounts
-WHERE status = 'ACTIVE'
-GROUP BY GROUPING SETS (
-    (currency, account_type),
-    (currency),
-    ()
-)
-ORDER BY currency, account_type;
+SELECT CASE WHEN GROUPING(currency)=1 THEN 'TODAS' ELSE currency::text END AS currency,
+       CASE WHEN GROUPING(account_type)=1 THEN 'TODOS' ELSE account_type::text END AS account_type,
+       GROUPING(currency,account_type) AS subtotal_level, SUM(balance) AS balance_total
+FROM core.accounts WHERE is_active
+GROUP BY ROLLUP(currency,account_type) ORDER BY GROUPING(currency,account_type),currency,account_type;
+
+SELECT CASE WHEN GROUPING(currency)=1 THEN 'TODAS' ELSE currency::text END AS currency,
+       CASE WHEN GROUPING(account_type)=1 THEN 'TODOS' ELSE account_type::text END AS account_type,
+       GROUPING(currency,account_type) AS subtotal_level,SUM(balance) AS balance_total
+FROM core.accounts WHERE is_active
+GROUP BY GROUPING SETS ((currency,account_type),(currency),())
+ORDER BY GROUPING(currency,account_type),currency,account_type;
+SELECT SUM(balance) AS direct_total FROM core.accounts WHERE is_active;
  * 
